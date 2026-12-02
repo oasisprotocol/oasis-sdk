@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Metadata"],"fn":["decode_call","decode_call_ex","encode_result","encode_result_ex","encrypt_result_x25519_deoxysii","get_key_pair_id"]};
+window.SIDEBAR_ITEMS = {"constant":["EVM_ADDITIONAL_DATA_DOMAIN","SDK_ADDITIONAL_DATA_DOMAIN"],"enum":["Metadata","TransactionMode"],"fn":["decode_call","encode_result","encrypt_result_x25519_deoxysii","get_key_pair_id"]};
