@@ -132,12 +132,12 @@ func (mc *MultisigConfig) ValidateBasic() error {
 		return fmt.Errorf("zero threshold")
 	}
 	var total uint64
-	encounteredKeys := make(map[PublicKey]bool)
 	for i, signer := range mc.Signers {
-		if encounteredKeys[signer.PublicKey] {
-			return fmt.Errorf("signer %d duplicated", i)
+		for j, signer2 := range mc.Signers[i+1:] {
+			if signer.PublicKey.Equal(signer2.PublicKey.PublicKey) {
+				return fmt.Errorf("signer %d and %d duplicated", i, j)
+			}
 		}
-		encounteredKeys[signer.PublicKey] = true
 		if signer.Weight == 0 {
 			return fmt.Errorf("signer %d zero weight", i)
 		}
