@@ -13,9 +13,13 @@ import (
 func TestMultisigConfigValidateBasic(t *testing.T) {
 	require := require.New(t)
 
-	dummyPKA := PublicKey{PublicKey: ed25519.NewPublicKey("CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")}
-	dummyPKB := PublicKey{PublicKey: ed25519.NewPublicKey("CwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")}
-	dummyPKAc := PublicKey{PublicKey: ed25519.NewPublicKey("CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")}
+	pka := ed25519.NewPublicKey("CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	pkb := ed25519.NewPublicKey("CwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	pkac := ed25519.NewPublicKey("CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+
+	dummyPKA := PublicKey{PublicKey: &pka}
+	dummyPKB := PublicKey{PublicKey: &pkb}
+	dummyPKAc := PublicKey{PublicKey: &pkac}
 
 	config := MultisigConfig{
 		Signers: []MultisigSigner{

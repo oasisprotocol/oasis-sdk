@@ -41,9 +41,11 @@ impl PublicKey {
 
     /// Construct a public key from a slice of bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        k256::Sec1Point::from_bytes(bytes)
-            .map_err(|_| Error::MalformedPublicKey)
-            .map(PublicKey)
+        let pk = k256::Sec1Point::from_bytes(bytes).map_err(|_| Error::MalformedPublicKey)?;
+        if !pk.is_compressed() {
+            return Err(Error::MalformedPublicKey);
+        }
+        Ok(Self(pk))
     }
 
     /// Verify a signature.
