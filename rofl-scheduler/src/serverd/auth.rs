@@ -34,8 +34,8 @@ impl Keys {
         SysRng.try_fill_bytes(&mut key).unwrap();
 
         Self {
-            encoding: jsonwebtoken::EncodingKey::from_secret(&key),
-            decoding: jsonwebtoken::DecodingKey::from_secret(&key),
+            encoding: jsonwebtoken::EncodingKey::from_secret(&key).expect("key is not empty"),
+            decoding: jsonwebtoken::DecodingKey::from_secret(&key).expect("key is not empty"),
         }
     }
 }
