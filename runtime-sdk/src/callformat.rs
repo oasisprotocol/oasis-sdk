@@ -89,7 +89,7 @@ fn verify_epoch<C: Context>(ctx: &C, epoch: beacon::EpochTime) -> Result<(), Err
 pub fn decode_call<C: Context>(
     ctx: &C,
     call: Call,
-    additional_data: Vec<u8>,
+    additional_data: impl AsRef<[u8]>,
     assume_km_reachable: bool,
 ) -> Result<Option<(Call, Metadata)>, Error> {
     match call.format {
@@ -133,7 +133,7 @@ pub fn decode_call<C: Context>(
                 deoxysii::box_open(
                     &envelope.nonce,
                     envelope.data.clone(),
-                    additional_data.clone(),
+                    &additional_data,
                     &envelope.pk.0,
                     &sk.0,
                 )
