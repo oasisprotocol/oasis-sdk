@@ -3,14 +3,15 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use oasis_runtime_sdk::{
-    modules::rofl::types::{AppConfig, AppQuery},
+    crypto::signature::PublicKey,
+    modules::rofl::types::{AppConfig, AppInstanceQuery, AppQuery, Registration},
     types::address::Address,
 };
 use oasis_runtime_sdk_rofl_market::{
     self as market,
     types::{
         Instance, InstanceAccept, InstanceId, InstanceQuery, InstanceRemove, InstanceUpdate, Offer,
-        ProviderQuery, QueuedCommand, Update,
+        Provider, ProviderQuery, QueuedCommand, Update,
     },
 };
 use rofl_app_core::prelude::*;
@@ -142,6 +143,21 @@ impl MarketQueryClient {
         self.round
     }
 
+    /// Query the provider descriptor.
+    pub async fn provider(&self) -> Result<Provider> {
+        self.parent
+            .env
+            .client()
+            .query(
+                self.round,
+                "roflmarket.Provider",
+                ProviderQuery {
+                    provider: self.parent.provider,
+                },
+            )
+            .await
+    }
+
     /// Query all provider's instances.
     pub async fn instances(&self) -> Result<Vec<Instance>> {
         self.parent
@@ -194,6 +210,19 @@ impl MarketQueryClient {
             .env
             .client()
             .query(self.round, "rofl.App", AppQuery { id })
+            .await
+    }
+
+    /// Query the registration of the given app instance.
+    pub async fn app_instance(&self, app: AppId, rak: PublicKey) -> Result<Registration> {
+        self.parent
+            .env
+            .client()
+            .query(
+                self.round,
+                "rofl.AppInstance",
+                AppInstanceQuery { app, rak },
+            )
             .await
     }
 }

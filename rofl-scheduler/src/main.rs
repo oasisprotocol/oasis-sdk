@@ -16,6 +16,7 @@ use rofl_app_core::prelude::*;
 
 mod client;
 mod config;
+mod failover;
 mod manager;
 mod manifest;
 mod proxy;

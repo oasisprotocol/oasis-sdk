@@ -40,6 +40,7 @@ use tokio_util::compat::FuturesAsyncWriteCompatExt;
 use crate::{
     client::{MarketClient, MarketQueryClient},
     config::{LocalConfig, Resources},
+    failover::{self, FailoverPolicy, Liveness, PeerLiveness},
     manifest::{self, Manifest},
     proxy::Proxy,
     qcow2,
@@ -109,6 +110,7 @@ struct InstanceUpdates {
     deployment: Option<Option<market::types::Deployment>>,
     metadata: Option<BTreeMap<String, String>>,
     node_id: Option<PublicKey>,
+    expected_node_id: Option<PublicKey>,
 }
 
 impl InstanceUpdates {
@@ -217,6 +219,20 @@ fn parse_csv(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty())
 }
 
+/// State tracked by the scheduler across processing passes.
+#[derive(Default)]
+struct TrackingState {
+    /// Instances that don't have known configuration, with the number of discovery passes in
+    /// which they were seen. To ensure that instances are not removed immediately due to
+    /// temporary lookup failures, they are only removed after a certain number of passes.
+    maybe_unknown_instances: BTreeMap<InstanceId, usize>,
+    /// Local instances that have been reassigned to another node, with the time (UNIX seconds)
+    /// when they were first seen as reassigned.
+    orphaned_instances: BTreeMap<InstanceId, u64>,
+    /// Liveness of peer nodes, used for automatic failover.
+    peer_liveness: PeerLiveness,
+}
+
 struct LocalState {
     /// Market query client instance for a specific round.
     client: Arc<MarketQueryClient>,
@@ -298,21 +314,14 @@ impl Manager {
             }
         };
         let mut last_round = 0;
-
-        // Map of instances that don't have known configuration. To ensure that instances are not
-        // removed immediately due to temporary lookup failures, we keep track of them and only
-        // remove them after a certain amount of time has passed.
-        let mut maybe_unknown_instances = BTreeMap::new();
+        let mut tracking = TrackingState::default();
 
         loop {
             // Wait a bit before doing another pass.
             time::sleep(time::Duration::from_secs(self.cfg.processing_interval_secs)).await;
 
             // Discover local state.
-            let mut local_state = match self
-                .discover(local_node_id, &mut maybe_unknown_instances)
-                .await
-            {
+            let mut local_state = match self.discover(local_node_id, &mut tracking).await {
                 Ok(local_state) => local_state,
                 Err(err) => {
                     slog::error!(self.logger, "failed to discover bundles"; "err" => ?err);
@@ -326,7 +335,10 @@ impl Manager {
             }
 
             // Process any pending instances.
-            if let Err(err) = self.process_pending(local_node_id, &mut local_state).await {
+            if let Err(err) = self
+                .process_pending(local_node_id, &mut local_state, &mut tracking)
+                .await
+            {
                 slog::error!(self.logger, "failed to process pending instances"; "err" => ?err);
                 continue;
             }
@@ -356,7 +368,7 @@ impl Manager {
     async fn discover(
         &self,
         local_node_id: PublicKey,
-        maybe_unknown_instances: &mut BTreeMap<InstanceId, usize>,
+        tracking: &mut TrackingState,
     ) -> Result<LocalState> {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -445,6 +457,8 @@ impl Manager {
         }
 
         // Discover desired instance state.
+        let maybe_unknown_instances = &mut tracking.maybe_unknown_instances;
+        let mut orphaned = BTreeSet::new();
         let instances: Vec<Instance> = local_state.client.instances().await?;
         for instance in instances {
             match instance.status {
@@ -463,6 +477,12 @@ impl Manager {
                     // Instance has been accepted, check if we should be hosting it.
                     // NOTE: Safe to unwrap as all accepted instances must have a node set.
                     if instance.node_id.unwrap() != local_node_id {
+                        // If we still have local state for an instance that has been reassigned
+                        // to another node, stop it and retain its storage for a while.
+                        if running_unknown.remove(&instance.id) {
+                            maybe_unknown_instances.remove(&instance.id);
+                            orphaned.insert(instance.id);
+                        }
                         continue;
                     }
                 }
@@ -648,6 +668,37 @@ impl Manager {
             }
         }
 
+        // Process any orphaned instances. These have been reassigned to another node, so they must
+        // be stopped immediately. Their storage is only wiped after the retention period, so
+        // that it is not lost in case the reassignment was unexpected.
+        tracking
+            .orphaned_instances
+            .retain(|instance_id, _| orphaned.contains(instance_id));
+        for instance_id in orphaned {
+            let orphaned_at = *tracking
+                .orphaned_instances
+                .entry(instance_id)
+                .or_insert(now);
+            let wipe_storage =
+                now.saturating_sub(orphaned_at) >= self.cfg.failover.orphan_retention_secs;
+            let is_running = local_state.running.contains_key(&instance_id);
+
+            if is_running {
+                slog::info!(self.logger, "stopping instance reassigned to another node";
+                    "id" => ?instance_id,
+                );
+            }
+            if wipe_storage {
+                slog::info!(self.logger, "wiping storage of instance reassigned to another node";
+                    "id" => ?instance_id,
+                    "orphaned_at" => orphaned_at,
+                );
+            }
+            if is_running || wipe_storage {
+                local_state.pending_stop.push((instance_id, wipe_storage));
+            }
+        }
+
         // Process any unknown instances.
         for instance_id in running_unknown {
             *maybe_unknown_instances.entry(instance_id).or_default() += 1;
@@ -674,6 +725,7 @@ impl Manager {
             "instance_updates" => local_state.instance_updates.len(),
             "maybe_remove" => local_state.maybe_remove.len(),
             "claim_payment" => local_state.claim_payment.len(),
+            "orphaned" => tracking.orphaned_instances.len(),
             "resources_used" => ?local_state.resources_used,
         );
 
@@ -685,8 +737,25 @@ impl Manager {
         self: &Arc<Self>,
         local_node_id: PublicKey,
         local_state: &mut LocalState,
+        tracking: &mut TrackingState,
     ) -> Result<()> {
         let instances = local_state.client.instances().await?;
+
+        // Determine which peer nodes are dead so their instances can be taken over.
+        let dead_peers = if self.cfg.failover.enabled {
+            match self
+                .observe_peers(local_node_id, local_state, &instances, tracking)
+                .await
+            {
+                Ok(dead_peers) => dead_peers,
+                Err(err) => {
+                    slog::error!(self.logger, "failed to observe peer liveness"; "err" => ?err);
+                    BTreeSet::new()
+                }
+            }
+        } else {
+            BTreeSet::new()
+        };
 
         // Build the set of offer IDs this scheduler accepts. `offer_key_by_id` was populated by
         // discover(); no second network call needed.
@@ -709,8 +778,20 @@ impl Manager {
                     if owning_node == local_node_id {
                         continue;
                     }
-                    if !self.cfg.should_transfer_instance_from(&owning_node) {
+
+                    let manual = self.cfg.should_transfer_instance_from(&owning_node);
+                    let failover = dead_peers.contains(&owning_node)
+                        && FailoverPolicy::from_deployment(instance.deployment.as_ref())
+                            .is_enabled();
+                    if !manual && !failover {
                         continue;
+                    }
+
+                    if failover {
+                        slog::info!(self.logger, "considering taking over instance from dead node";
+                            "id" => ?instance.id,
+                            "node_id" => ?owning_node,
+                        );
                     }
 
                     transfer_instance = true;
@@ -782,22 +863,115 @@ impl Manager {
                 "transfer" => transfer_instance,
             );
 
-            // Instance seems acceptable.
-            local_state.accept.push(instance.id);
+            // Instance seems acceptable. Transferred instances have already been accepted.
+            if !transfer_instance {
+                local_state.accept.push(instance.id);
+            }
             local_state.accepted.insert(instance.id, instance.clone());
             local_state.resources_used = new_resource_use;
 
-            // When transfering instances, queue a job to update their node ID.
+            // When transfering instances, queue a job to update their node ID. The update only
+            // succeeds if the instance is still assigned to the node we are transferring from, so
+            // that concurrent transfers by other nodes cannot overwrite each other.
             if transfer_instance {
-                local_state
-                    .instance_updates
-                    .entry(instance.id)
-                    .or_default()
-                    .node_id = Some(local_node_id);
+                let updates = local_state.instance_updates.entry(instance.id).or_default();
+                updates.node_id = Some(local_node_id);
+                updates.expected_node_id = instance.node_id;
             }
         }
 
         Ok(())
+    }
+
+    /// Observe liveness of peer nodes that own instances which opted into failover and return the
+    /// set of dead peers.
+    ///
+    /// A peer is alive when the scheduler instance whose RAK is recorded in the metadata of any of
+    /// its instances has a valid registration endorsed by that peer.
+    async fn observe_peers(
+        &self,
+        local_node_id: PublicKey,
+        local_state: &LocalState,
+        instances: &[Instance],
+        tracking: &mut TrackingState,
+    ) -> Result<BTreeSet<PublicKey>> {
+        let client = &local_state.client;
+        let provider = client.provider().await?;
+        let epoch = self.env.client().latest_epoch().await?;
+
+        // Collect scheduler RAKs of all peers that own instances, and the set of peers owning any
+        // instances that opted into failover.
+        let mut peer_raks: BTreeMap<PublicKey, BTreeSet<PublicKey>> = BTreeMap::new();
+        let mut candidates = BTreeSet::new();
+        for instance in instances {
+            if instance.status != InstanceStatus::Accepted {
+                continue;
+            }
+            let Some(node_id) = instance.node_id else {
+                continue;
+            };
+            if node_id == local_node_id {
+                continue;
+            }
+            if FailoverPolicy::from_deployment(instance.deployment.as_ref()).is_enabled() {
+                candidates.insert(node_id);
+            }
+
+            let raks = peer_raks.entry(node_id).or_default();
+            let rak = instance
+                .metadata
+                .get(METADATA_KEY_SCHEDULER_RAK)
+                .and_then(|raw| BASE64_STANDARD.decode(raw).ok())
+                .filter(|raw| raw.len() == PublicKey::len())
+                .map(PublicKey::from);
+            if let Some(rak) = rak {
+                raks.insert(rak);
+            }
+        }
+
+        // Determine liveness of each peer.
+        let mut observations = BTreeMap::new();
+        for (node_id, raks) in peer_raks {
+            if !candidates.contains(&node_id) {
+                continue;
+            }
+
+            // Nodes that are no longer among the provider's nodes cannot manage instances.
+            let mut liveness = Liveness::Missing;
+            if provider.nodes.contains(&node_id) {
+                for rak in raks {
+                    match client
+                        .app_instance(provider.scheduler_app, rak.into())
+                        .await
+                    {
+                        Ok(reg) if reg.node_id == node_id && reg.expiration > epoch => {
+                            liveness = Liveness::Alive;
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(err) if failover::is_unknown_rofl_instance(&err) => {}
+                        Err(err) => {
+                            slog::warn!(self.logger, "failed to query peer scheduler registration";
+                                "node_id" => ?node_id,
+                                "err" => ?err,
+                            );
+                            liveness = Liveness::Unknown;
+                        }
+                    }
+                }
+            }
+            observations.insert(node_id, liveness);
+        }
+        tracking.peer_liveness.observe(epoch, &observations);
+
+        let dead_peers = tracking
+            .peer_liveness
+            .dead_peers(epoch, self.cfg.failover.grace_epochs);
+        for node_id in &dead_peers {
+            slog::debug!(self.logger, "peer node is dead"; "node_id" => ?node_id, "epoch" => epoch);
+        }
+
+        Ok(dead_peers)
     }
 
     /// Process queued jobs.
@@ -968,6 +1142,14 @@ impl Manager {
 
             // Skip updates that don't change anything.
             if !updates.has_updates() {
+                continue;
+            }
+
+            // Node reassignments may fail when another node reassigns the instance first, so they
+            // are submitted individually to avoid failing unrelated updates.
+            if updates.node_id.is_some() {
+                let mut single = vec![(instance.id, updates)];
+                spawn_task_chunk(&mut single);
                 continue;
             }
 
@@ -1704,6 +1886,7 @@ impl Manager {
             .map(|(id, update)| market::types::Update {
                 id,
                 node_id: update.node_id,
+                expected_node_id: update.expected_node_id,
                 deployment: update.deployment.map(Into::into),
                 metadata: update.metadata,
                 last_completed_cmd: update.complete_cmds,

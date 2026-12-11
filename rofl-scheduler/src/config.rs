@@ -39,6 +39,21 @@ pub struct RawLocalConfig {
     pub api_token_lifetime: Option<u64>,
     /// Optional proxy configuration.
     pub proxy: Option<ProxyConfig>,
+    /// Optional automatic failover configuration.
+    pub failover: Option<RawFailoverConfig>,
+}
+
+/// Raw automatic failover configuration as serialized.
+#[derive(Clone, Debug, Default, cbor::Decode)]
+pub struct RawFailoverConfig {
+    /// Whether to take over instances from failed nodes of the same provider.
+    pub enabled: bool,
+    /// Number of epochs a peer node's scheduler must be without a valid registration before its
+    /// instances are taken over.
+    pub grace_epochs: Option<u64>,
+    /// Number of seconds to retain the local storage of instances that have been reassigned to
+    /// another node before wiping it.
+    pub orphan_retention_secs: Option<u64>,
 }
 
 /// Proxy configuration.
@@ -161,6 +176,47 @@ pub struct LocalConfig {
     pub api_token_lifetime: u64,
     /// Optional proxy configuration.
     pub proxy: Option<ProxyConfig>,
+    /// Automatic failover configuration.
+    pub failover: FailoverConfig,
+}
+
+/// Automatic failover configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailoverConfig {
+    /// Whether to take over instances from failed nodes of the same provider.
+    pub enabled: bool,
+    /// Number of epochs a peer node's scheduler must be without a valid registration before its
+    /// instances are taken over.
+    pub grace_epochs: u64,
+    /// Number of seconds to retain the local storage of instances that have been reassigned to
+    /// another node before wiping it.
+    ///
+    /// This applies even when failover is disabled, as other nodes may still take over instances.
+    pub orphan_retention_secs: u64,
+}
+
+impl FailoverConfig {
+    /// Default number of grace epochs.
+    pub const DEFAULT_GRACE_EPOCHS: u64 = 2;
+    /// Default orphaned storage retention (in seconds).
+    pub const DEFAULT_ORPHAN_RETENTION_SECS: u64 = 24 * 3600;
+
+    fn from_raw(cfg: Option<RawFailoverConfig>) -> Self {
+        let cfg = cfg.unwrap_or_default();
+        Self {
+            enabled: cfg.enabled,
+            grace_epochs: cfg.grace_epochs.unwrap_or(Self::DEFAULT_GRACE_EPOCHS),
+            orphan_retention_secs: cfg
+                .orphan_retention_secs
+                .unwrap_or(Self::DEFAULT_ORPHAN_RETENTION_SECS),
+        }
+    }
+}
+
+impl Default for FailoverConfig {
+    fn default() -> Self {
+        Self::from_raw(None)
+    }
 }
 
 impl LocalConfig {
@@ -204,11 +260,89 @@ impl LocalConfig {
                 .unwrap_or(6 * 3600) // Default to 6 hours.
                 .clamp(60, 7 * 24 * 3600),
             proxy: cfg.proxy,
+            failover: FailoverConfig::from_raw(cfg.failover),
         })
     }
 
     /// Check whether the given node identifier is among the list of nodes to transfer instances from.
     pub fn should_transfer_instance_from(&self, node_id: &PublicKey) -> bool {
         self.transfer_instances_from.contains(node_id)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use oasis_runtime_sdk::testing;
+
+    use super::*;
+
+    fn raw_config(failover: Option<RawFailoverConfig>) -> RawLocalConfig {
+        RawLocalConfig {
+            provider_address: testing::keys::alice::address().to_bech32(),
+            failover,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_failover_config_defaults() {
+        let cfg = LocalConfig::from_raw(raw_config(None)).unwrap();
+        assert_eq!(
+            cfg.failover,
+            FailoverConfig {
+                enabled: false,
+                grace_epochs: FailoverConfig::DEFAULT_GRACE_EPOCHS,
+                orphan_retention_secs: FailoverConfig::DEFAULT_ORPHAN_RETENTION_SECS,
+            }
+        );
+
+        let cfg = LocalConfig::from_raw(raw_config(Some(RawFailoverConfig {
+            enabled: true,
+            ..Default::default()
+        })))
+        .unwrap();
+        assert_eq!(
+            cfg.failover,
+            FailoverConfig {
+                enabled: true,
+                grace_epochs: FailoverConfig::DEFAULT_GRACE_EPOCHS,
+                orphan_retention_secs: FailoverConfig::DEFAULT_ORPHAN_RETENTION_SECS,
+            }
+        );
+    }
+
+    #[test]
+    fn test_failover_config_decode() {
+        #[derive(cbor::Encode)]
+        struct Failover {
+            enabled: bool,
+            grace_epochs: u64,
+            orphan_retention_secs: u64,
+        }
+
+        #[derive(cbor::Encode)]
+        struct Config {
+            provider_address: String,
+            failover: Failover,
+        }
+
+        let raw = cbor::to_value(Config {
+            provider_address: testing::keys::alice::address().to_bech32(),
+            failover: Failover {
+                enabled: true,
+                grace_epochs: 5,
+                orphan_retention_secs: 3600,
+            },
+        });
+        let raw: RawLocalConfig = cbor::from_value(raw).unwrap();
+        let cfg = LocalConfig::from_raw(raw).unwrap();
+        assert_eq!(
+            cfg.failover,
+            FailoverConfig {
+                enabled: true,
+                grace_epochs: 5,
+                orphan_retention_secs: 3600,
+            }
+        );
     }
 }
