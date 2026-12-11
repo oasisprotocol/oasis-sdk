@@ -263,11 +263,6 @@ impl LocalConfig {
             failover: FailoverConfig::from_raw(cfg.failover),
         })
     }
-
-    /// Check whether the given node identifier is among the list of nodes to transfer instances from.
-    pub fn should_transfer_instance_from(&self, node_id: &PublicKey) -> bool {
-        self.transfer_instances_from.contains(node_id)
-    }
 }
 
 #[cfg(test)]
