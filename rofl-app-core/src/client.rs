@@ -15,6 +15,7 @@ use oasis_runtime_sdk::{
     core::{
         common::crypto::{hash::Hash, mrae::deoxysii},
         consensus::{
+            beacon::EpochTime,
             registry::{SGXConstraints, TEEHardware},
             state::{
                 beacon::ImmutableState as BeaconState, registry::ImmutableState as RegistryState,
@@ -126,6 +127,11 @@ where
     /// Retrieve the latest known runtime round.
     pub async fn latest_round(&self) -> Result<u64> {
         self.imp.latest_round().await
+    }
+
+    /// Retrieve the epoch of the latest verified consensus state.
+    pub async fn latest_epoch(&self) -> Result<EpochTime> {
+        self.imp.latest_epoch().await
     }
 
     /// Retrieve the nonce for the given account.
@@ -284,6 +290,13 @@ where
             .latest_round
             .fetch_max(round, Ordering::SeqCst)
             .max(round))
+    }
+
+    /// Retrieve the epoch of the latest verified consensus state.
+    async fn latest_epoch(&self) -> Result<EpochTime> {
+        let state = self.state.consensus_verifier.latest_state().await?;
+        let epoch = tokio::task::spawn_blocking(move || BeaconState::new(&state).epoch()).await??;
+        Ok(epoch)
     }
 
     /// Retrieve the output of a transaction from the given round, if it was included there.
