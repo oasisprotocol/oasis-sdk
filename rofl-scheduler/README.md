@@ -102,7 +102,36 @@ runtime:
                             # instance cannot use up all connections. When not set, only
                             # `max_connections` applies.
                             max_instance_connections: 256
+                        # Optional automatic failover configuration. See below.
+                        failover:
+                            # Whether to take over instances from failed nodes of the same
+                            # provider (default: false).
+                            enabled: true
+                            # Number of epochs a peer node's scheduler must be without a valid
+                            # registration before its instances are taken over (default: 2).
+                            grace_epochs: 2
+                            # Number of seconds to keep the local storage of instances that have
+                            # been reassigned to another node before wiping it (default: 86400).
+                            # This applies even when failover is disabled.
+                            orphan_retention_secs: 86400
 ```
+
+## Automatic Failover
+
+A provider can register multiple nodes. When failover is enabled, the scheduler takes over
+instances from a peer node in the provider's node list whose scheduler has had no valid ROFL
+registration for more than `grace_epochs` epochs. Only instances whose deployment opts in through
+the `net.oasis.scheduler.failover` deployment metadata key are taken over:
+
+* `fresh`: the instance may be taken over and is restarted on the new node with empty storage.
+* Missing or any other value: the instance is never taken over automatically.
+
+Taking over an instance requires local capacity. When multiple nodes attempt to take over the same
+instance, only the first one succeeds as the node reassignment is conditional on the instance still
+being assigned to the failed node.
+
+When a failed node comes back, it immediately stops any instances that have been reassigned to
+other nodes, but keeps their local storage for `orphan_retention_secs` before wiping it.
 
 ## Reproducible Build
 

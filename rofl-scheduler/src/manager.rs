@@ -40,6 +40,7 @@ use tokio_util::compat::FuturesAsyncWriteCompatExt;
 use crate::{
     client::{MarketClient, MarketQueryClient},
     config::{LocalConfig, Resources},
+    failover::{self, Liveness, OrphanedInstances, PeerLiveness, TransferReason},
     manifest::{self, Manifest},
     proxy::Proxy,
     qcow2,
@@ -71,7 +72,7 @@ const METADATA_KEY_ERROR: &str = "net.oasis.error";
 /// Maximum length of the error message.
 const METADATA_VALUE_ERROR_MAX_SIZE: usize = 1024;
 /// Metadata key used to store the scheduler instance RAK.
-const METADATA_KEY_SCHEDULER_RAK: &str = "net.oasis.scheduler.rak";
+pub(crate) const METADATA_KEY_SCHEDULER_RAK: &str = "net.oasis.scheduler.rak";
 
 /// Name of the label used to store the deployment hash.
 const LABEL_DEPLOYMENT_HASH: &str = "net.oasis.scheduler.deployment_hash";
@@ -109,6 +110,7 @@ struct InstanceUpdates {
     deployment: Option<Option<market::types::Deployment>>,
     metadata: Option<BTreeMap<String, String>>,
     node_id: Option<PublicKey>,
+    expected_node_id: Option<PublicKey>,
 }
 
 impl InstanceUpdates {
@@ -217,6 +219,19 @@ fn parse_csv(raw: &str) -> impl Iterator<Item = &str> {
     raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty())
 }
 
+/// State tracked by the scheduler across processing passes.
+#[derive(Default)]
+struct TrackingState {
+    /// Instances that don't have known configuration, with the number of discovery passes in
+    /// which they were seen. To ensure that instances are not removed immediately due to
+    /// temporary lookup failures, they are only removed after a certain number of passes.
+    maybe_unknown_instances: BTreeMap<InstanceId, usize>,
+    /// Local instances that have been reassigned to another node.
+    orphaned_instances: OrphanedInstances,
+    /// Liveness of peer nodes, used for automatic failover.
+    peer_liveness: PeerLiveness,
+}
+
 struct LocalState {
     /// Market query client instance for a specific round.
     client: Arc<MarketQueryClient>,
@@ -298,21 +313,14 @@ impl Manager {
             }
         };
         let mut last_round = 0;
-
-        // Map of instances that don't have known configuration. To ensure that instances are not
-        // removed immediately due to temporary lookup failures, we keep track of them and only
-        // remove them after a certain amount of time has passed.
-        let mut maybe_unknown_instances = BTreeMap::new();
+        let mut tracking = TrackingState::default();
 
         loop {
             // Wait a bit before doing another pass.
             time::sleep(time::Duration::from_secs(self.cfg.processing_interval_secs)).await;
 
             // Discover local state.
-            let mut local_state = match self
-                .discover(local_node_id, &mut maybe_unknown_instances)
-                .await
-            {
+            let mut local_state = match self.discover(local_node_id, &mut tracking).await {
                 Ok(local_state) => local_state,
                 Err(err) => {
                     slog::error!(self.logger, "failed to discover bundles"; "err" => ?err);
@@ -326,7 +334,10 @@ impl Manager {
             }
 
             // Process any pending instances.
-            if let Err(err) = self.process_pending(local_node_id, &mut local_state).await {
+            if let Err(err) = self
+                .process_pending(local_node_id, &mut local_state, &mut tracking)
+                .await
+            {
                 slog::error!(self.logger, "failed to process pending instances"; "err" => ?err);
                 continue;
             }
@@ -356,7 +367,7 @@ impl Manager {
     async fn discover(
         &self,
         local_node_id: PublicKey,
-        maybe_unknown_instances: &mut BTreeMap<InstanceId, usize>,
+        tracking: &mut TrackingState,
     ) -> Result<LocalState> {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -445,6 +456,8 @@ impl Manager {
         }
 
         // Discover desired instance state.
+        let maybe_unknown_instances = &mut tracking.maybe_unknown_instances;
+        let mut orphaned = BTreeMap::new();
         let instances: Vec<Instance> = local_state.client.instances().await?;
         for instance in instances {
             match instance.status {
@@ -463,6 +476,13 @@ impl Manager {
                     // Instance has been accepted, check if we should be hosting it.
                     // NOTE: Safe to unwrap as all accepted instances must have a node set.
                     if instance.node_id.unwrap() != local_node_id {
+                        // If we still have local state for an instance that has been reassigned
+                        // to another node, stop it and retain its storage for a while.
+                        if running_unknown.remove(&instance.id) {
+                            maybe_unknown_instances.remove(&instance.id);
+                            let is_running = local_state.running.contains_key(&instance.id);
+                            orphaned.insert(instance.id, is_running);
+                        }
                         continue;
                     }
                 }
@@ -648,6 +668,31 @@ impl Manager {
             }
         }
 
+        // Process any orphaned instances. These have been reassigned to another node, so they must
+        // be stopped immediately. Their storage is only wiped after the retention period, so
+        // that it is not lost in case the reassignment was unexpected.
+        let orphan_actions = tracking.orphaned_instances.update(
+            now,
+            self.cfg.failover.orphan_retention_secs,
+            &orphaned,
+        );
+        for action in orphan_actions {
+            if action.stop {
+                slog::info!(self.logger, "stopping instance reassigned to another node";
+                    "id" => ?action.instance_id,
+                );
+            }
+            if action.wipe_storage {
+                slog::info!(self.logger, "wiping storage of instance reassigned to another node";
+                    "id" => ?action.instance_id,
+                    "orphaned_at" => action.orphaned_at,
+                );
+            }
+            local_state
+                .pending_stop
+                .push((action.instance_id, action.wipe_storage));
+        }
+
         // Process any unknown instances.
         for instance_id in running_unknown {
             *maybe_unknown_instances.entry(instance_id).or_default() += 1;
@@ -674,6 +719,7 @@ impl Manager {
             "instance_updates" => local_state.instance_updates.len(),
             "maybe_remove" => local_state.maybe_remove.len(),
             "claim_payment" => local_state.claim_payment.len(),
+            "orphaned" => tracking.orphaned_instances.len(),
             "resources_used" => ?local_state.resources_used,
         );
 
@@ -685,8 +731,25 @@ impl Manager {
         self: &Arc<Self>,
         local_node_id: PublicKey,
         local_state: &mut LocalState,
+        tracking: &mut TrackingState,
     ) -> Result<()> {
         let instances = local_state.client.instances().await?;
+
+        // Determine which peer nodes are dead so their instances can be taken over.
+        let dead_peers = if self.cfg.failover.enabled {
+            match self
+                .observe_peers(local_node_id, local_state, &instances, tracking)
+                .await
+            {
+                Ok(dead_peers) => dead_peers,
+                Err(err) => {
+                    slog::error!(self.logger, "failed to observe peer liveness"; "err" => ?err);
+                    BTreeSet::new()
+                }
+            }
+        } else {
+            BTreeSet::new()
+        };
 
         // Build the set of offer IDs this scheduler accepts. `offer_key_by_id` was populated by
         // discover(); no second network call needed.
@@ -706,11 +769,22 @@ impl Manager {
                     // node but we should transfer from it.
                     // NOTE: Safe to unwrap as all accepted instances must have a node set.
                     let owning_node = instance.node_id.unwrap();
-                    if owning_node == local_node_id {
-                        continue;
-                    }
-                    if !self.cfg.should_transfer_instance_from(&owning_node) {
-                        continue;
+                    let reason = failover::transfer_reason(
+                        &local_node_id,
+                        &owning_node,
+                        &self.cfg.transfer_instances_from,
+                        &dead_peers,
+                        instance.deployment.as_ref(),
+                    );
+                    match reason {
+                        None => continue,
+                        Some(TransferReason::Manual) => {}
+                        Some(TransferReason::Failover) => {
+                            slog::info!(self.logger, "considering taking over instance from dead node";
+                                "id" => ?instance.id,
+                                "node_id" => ?owning_node,
+                            );
+                        }
                     }
 
                     transfer_instance = true;
@@ -782,22 +856,78 @@ impl Manager {
                 "transfer" => transfer_instance,
             );
 
-            // Instance seems acceptable.
-            local_state.accept.push(instance.id);
+            // Instance seems acceptable. Transferred instances have already been accepted.
+            if !transfer_instance {
+                local_state.accept.push(instance.id);
+            }
             local_state.accepted.insert(instance.id, instance.clone());
             local_state.resources_used = new_resource_use;
 
-            // When transfering instances, queue a job to update their node ID.
+            // When transfering instances, queue a job to update their node ID. The update only
+            // succeeds if the instance is still assigned to the node we are transferring from, so
+            // that concurrent transfers by other nodes cannot overwrite each other.
             if transfer_instance {
-                local_state
-                    .instance_updates
-                    .entry(instance.id)
-                    .or_default()
-                    .node_id = Some(local_node_id);
+                let updates = local_state.instance_updates.entry(instance.id).or_default();
+                updates.node_id = Some(local_node_id);
+                updates.expected_node_id = instance.node_id;
             }
         }
 
         Ok(())
+    }
+
+    /// Observe liveness of peer nodes that own instances which opted into failover and return the
+    /// set of dead peers.
+    ///
+    /// A peer is alive when the scheduler instance whose RAK is recorded in the metadata of any of
+    /// its instances has a valid registration endorsed by that peer.
+    async fn observe_peers(
+        &self,
+        local_node_id: PublicKey,
+        local_state: &LocalState,
+        instances: &[Instance],
+        tracking: &mut TrackingState,
+    ) -> Result<BTreeSet<PublicKey>> {
+        let client = &local_state.client;
+        let provider = client.provider().await?;
+        let epoch = self.env.client().latest_epoch().await?;
+
+        // Determine liveness of each peer owning instances that opted into failover.
+        let mut observations = BTreeMap::new();
+        for (node_id, raks) in failover::peers_to_observe(&local_node_id, instances) {
+            // Nodes that are no longer among the provider's nodes cannot manage instances.
+            let mut liveness = Liveness::Missing;
+            if provider.nodes.contains(&node_id) {
+                for rak in raks {
+                    let result = client
+                        .app_instance(provider.scheduler_app, rak.into())
+                        .await;
+                    let observed = Liveness::from_registration(&node_id, epoch, &result);
+                    if let (Liveness::Unknown, Err(err)) = (observed, &result) {
+                        slog::warn!(self.logger, "failed to query peer scheduler registration";
+                            "node_id" => ?node_id,
+                            "err" => ?err,
+                        );
+                    }
+
+                    liveness = liveness.combine(observed);
+                    if liveness == Liveness::Alive {
+                        break;
+                    }
+                }
+            }
+            observations.insert(node_id, liveness);
+        }
+        tracking.peer_liveness.observe(epoch, &observations);
+
+        let dead_peers = tracking
+            .peer_liveness
+            .dead_peers(epoch, self.cfg.failover.grace_epochs);
+        for node_id in &dead_peers {
+            slog::debug!(self.logger, "peer node is dead"; "node_id" => ?node_id, "epoch" => epoch);
+        }
+
+        Ok(dead_peers)
     }
 
     /// Process queued jobs.
@@ -921,13 +1051,7 @@ impl Manager {
             .collect();
 
         // Iterate through all updates and fill in any unchanged fields from instances.
-        const CHUNK_SIZE: usize = 16;
-        let mut tasks = tokio::task::JoinSet::new();
-        let mut chunk = Vec::with_capacity(CHUNK_SIZE);
-        let mut spawn_task_chunk = |chunk: &mut Vec<_>| {
-            let chunk = std::mem::replace(chunk, Vec::with_capacity(CHUNK_SIZE));
-            tasks.spawn(self.clone().update_instance_metadata(chunk));
-        };
+        let mut all_updates = Vec::new();
 
         for instance_id in relevant_instances {
             let instance = match local_state.accepted.get(&instance_id) {
@@ -971,15 +1095,13 @@ impl Manager {
                 continue;
             }
 
-            chunk.push((instance.id, updates));
-            if chunk.len() >= chunk.capacity() {
-                spawn_task_chunk(&mut chunk);
-            }
-        }
-        if !chunk.is_empty() {
-            spawn_task_chunk(&mut chunk);
+            all_updates.push((instance.id, updates));
         }
 
+        let mut tasks = tokio::task::JoinSet::new();
+        for chunk in chunk_instance_updates(all_updates) {
+            tasks.spawn(self.clone().update_instance_metadata(chunk));
+        }
         tasks
     }
 
@@ -1704,6 +1826,7 @@ impl Manager {
             .map(|(id, update)| market::types::Update {
                 id,
                 node_id: update.node_id,
+                expected_node_id: update.expected_node_id,
                 deployment: update.deployment.map(Into::into),
                 metadata: update.metadata,
                 last_completed_cmd: update.complete_cmds,
@@ -1721,6 +1844,38 @@ impl Manager {
 
         self.client.claim_payment(instances).await
     }
+}
+
+/// Maximum number of instance updates submitted in a single transaction.
+const INSTANCE_UPDATE_CHUNK_SIZE: usize = 16;
+
+/// Split instance updates into chunks, each submitted in its own transaction.
+///
+/// Node reassignments may fail when another node reassigns the instance first, so each of them is
+/// put into its own chunk to avoid failing unrelated updates.
+fn chunk_instance_updates(
+    updates: Vec<(InstanceId, InstanceUpdates)>,
+) -> Vec<Vec<(InstanceId, InstanceUpdates)>> {
+    let mut chunks = Vec::new();
+    let mut chunk = Vec::with_capacity(INSTANCE_UPDATE_CHUNK_SIZE);
+    for (id, updates) in updates {
+        if updates.node_id.is_some() {
+            chunks.push(vec![(id, updates)]);
+            continue;
+        }
+
+        chunk.push((id, updates));
+        if chunk.len() >= INSTANCE_UPDATE_CHUNK_SIZE {
+            chunks.push(std::mem::replace(
+                &mut chunk,
+                Vec::with_capacity(INSTANCE_UPDATE_CHUNK_SIZE),
+            ));
+        }
+    }
+    if !chunk.is_empty() {
+        chunks.push(chunk);
+    }
+    chunks
 }
 
 /// Generate labels for a given instance.
@@ -1763,6 +1918,46 @@ mod test {
     /// A logger that discards all output, for use in tests.
     fn test_logger() -> slog::Logger {
         slog::Logger::root(slog::Discard, slog::o!())
+    }
+
+    #[test]
+    fn test_chunk_instance_updates() {
+        let metadata_update = || InstanceUpdates {
+            metadata: Some(BTreeMap::new()),
+            ..Default::default()
+        };
+        let node_update = || InstanceUpdates {
+            node_id: Some(PublicKey::from(vec![1; 32])),
+            expected_node_id: Some(PublicKey::from(vec![2; 32])),
+            ..Default::default()
+        };
+        let ids = |chunk: &Vec<(InstanceId, InstanceUpdates)>| -> Vec<u64> {
+            chunk.iter().map(|(id, _)| (*id).into()).collect()
+        };
+
+        assert!(chunk_instance_updates(vec![]).is_empty());
+
+        // Regular updates are batched up to the chunk size.
+        let updates: Vec<_> = (0..INSTANCE_UPDATE_CHUNK_SIZE as u64 + 1)
+            .map(|id| (id.into(), metadata_update()))
+            .collect();
+        let chunks = chunk_instance_updates(updates);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), INSTANCE_UPDATE_CHUNK_SIZE);
+        assert_eq!(ids(&chunks[1]), vec![INSTANCE_UPDATE_CHUNK_SIZE as u64]);
+
+        // Node reassignments are submitted individually and keep their expected node.
+        let updates = vec![
+            (0.into(), metadata_update()),
+            (1.into(), node_update()),
+            (2.into(), metadata_update()),
+            (3.into(), node_update()),
+        ];
+        let chunks = chunk_instance_updates(updates);
+        let chunk_ids: Vec<_> = chunks.iter().map(ids).collect();
+        assert_eq!(chunk_ids, vec![vec![1], vec![3], vec![0, 2]]);
+        assert!(chunks[0][0].1.expected_node_id.is_some());
+        assert!(chunks[1][0].1.expected_node_id.is_some());
     }
 
     #[test]

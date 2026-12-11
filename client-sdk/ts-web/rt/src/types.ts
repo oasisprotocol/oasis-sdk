@@ -1113,6 +1113,7 @@ export interface RoflmarketInstanceUpdate {
 export interface RoflmarketInstanceUpdateItem {
     id: MachineID;
     node_id?: Uint8Array;
+    expected_node_id?: Uint8Array;
     deployment?: RoflmarketDeploymentUpdate;
     metadata?: {[key: string]: string};
     last_completed_cmd?: CommandID;

@@ -924,6 +924,202 @@ fn test_instance_management() {
 }
 
 #[test]
+fn test_instance_node_reassignment() {
+    let mut mock = mock::Mock {
+        epoch: 42,
+        runtime_header: Header {
+            timestamp: 1741778021,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ctx = mock.create_ctx_for_runtime::<TestRuntime>(true);
+
+    TestRuntime::migrate(&ctx);
+
+    // Summary of keys used for this test:
+    //
+    // alice: provider
+    // bob: provider's first node
+    // charlie (ed25519 key): provider's second node
+    // charlie: instance/app deployer
+    // dave: provider's scheduler app
+    //
+    let node_bob = keys::bob::pk_ed25519().into();
+    let node_second = keys::charlie::pk_ed25519().into();
+    let node_unknown = keys::alice::pk_ed25519().into();
+
+    // Create the scheduler app.
+    let create = rofl::types::Create {
+        scheme: rofl::types::IdentifierScheme::CreatorNonce,
+        ..Default::default()
+    };
+    let mut signer_alice = mock::Signer::new(0, keys::alice::sigspec());
+    let dispatch_result = signer_alice.call(&ctx, "rofl.Create", create);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+    let scheduler_app: rofl::app_id::AppId =
+        cbor::from_value(dispatch_result.result.unwrap()).unwrap();
+
+    // Create a provider with two nodes.
+    let create = types::ProviderCreate {
+        nodes: vec![node_bob, node_second],
+        scheduler_app,
+        payment_address: types::PaymentAddress::Native(keys::alice::address()),
+        offers: vec![types::Offer {
+            payment: types::Payment::Native {
+                denomination: Denomination::NATIVE,
+                terms: BTreeMap::from([(types::Term::Month, 10_000)]),
+            },
+            resources: types::Resources {
+                tee: types::TeeType::TDX,
+                memory: 512,
+                cpus: 1,
+                storage: 1024,
+                gpu: None,
+            },
+            capacity: 1,
+            ..Default::default()
+        }],
+        metadata: Default::default(),
+    };
+    let dispatch_result = signer_alice.call(&ctx, "roflmarket.ProviderCreate", create);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+
+    // Scheduler app running on bob's node.
+    let registration_bob = rofl::types::Registration {
+        app: scheduler_app,
+        node_id: node_bob,
+        extra_keys: vec![keys::dave::pk()],
+        ..Default::default()
+    };
+    rofl::state::update_registration(registration_bob.clone()).unwrap();
+
+    // Create and accept an instance on bob's node.
+    let create = types::InstanceCreate {
+        provider: keys::alice::address(),
+        offer: 0.into(),
+        admin: None,
+        deployment: Some(Default::default()),
+        term: types::Term::Month,
+        term_count: 1,
+    };
+    let mut signer_charlie = mock::Signer::new(0, keys::charlie::sigspec());
+    let dispatch_result = signer_charlie.call(&ctx, "roflmarket.InstanceCreate", create);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+
+    let accept = types::InstanceAccept {
+        provider: keys::alice::address(),
+        ids: vec![0.into()],
+        metadata: Default::default(),
+    };
+    let mut signer_dave = mock::Signer::new(0, keys::dave::sigspec());
+    let dispatch_result = signer_dave.call(&ctx, "roflmarket.InstanceAccept", accept);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+
+    fn query_instance<C: oasis_runtime_sdk::Context>(ctx: &C) -> types::Instance {
+        mock::Signer::new(0, keys::alice::sigspec())
+            .query(
+                ctx,
+                "roflmarket.Instance",
+                types::InstanceQuery {
+                    provider: keys::alice::address(),
+                    id: 0.into(),
+                },
+            )
+            .unwrap()
+    }
+    assert_eq!(query_instance(&ctx).node_id, Some(node_bob));
+
+    // Scheduler app now runs on the second node and attempts a takeover.
+    let registration_second = rofl::types::Registration {
+        node_id: node_second,
+        ..registration_bob.clone()
+    };
+    rofl::state::update_registration(registration_second).unwrap();
+
+    let takeover = |node_id, expected_node_id| types::InstanceUpdate {
+        provider: keys::alice::address(),
+        updates: vec![types::Update {
+            id: 0.into(),
+            node_id: Some(node_id),
+            expected_node_id,
+            ..Default::default()
+        }],
+    };
+
+    // Reassigning to a node that is not one of the provider's nodes should fail.
+    let dispatch_result = signer_dave.call(
+        &ctx,
+        "roflmarket.InstanceUpdate",
+        takeover(node_unknown, Some(node_bob)),
+    );
+    assert!(!dispatch_result.result.is_success(), "call should fail");
+    let (module, code) = dispatch_result.result.unwrap_failed();
+    assert_eq!(module, "roflmarket");
+    assert_eq!(code, 1); // Invalid argument.
+
+    // Takeover with a stale expected node should fail.
+    let dispatch_result = signer_dave.call(
+        &ctx,
+        "roflmarket.InstanceUpdate",
+        takeover(node_second, Some(node_second)),
+    );
+    assert!(!dispatch_result.result.is_success(), "call should fail");
+    let (module, code) = dispatch_result.result.unwrap_failed();
+    assert_eq!(module, "roflmarket");
+    assert_eq!(code, 13); // Unexpected instance node.
+    assert_eq!(query_instance(&ctx).node_id, Some(node_bob));
+
+    // Takeover with the correct expected node should succeed.
+    let dispatch_result = signer_dave.call(
+        &ctx,
+        "roflmarket.InstanceUpdate",
+        takeover(node_second, Some(node_bob)),
+    );
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+    assert_eq!(query_instance(&ctx).node_id, Some(node_second));
+
+    // A concurrent takeover that observed the old node should now fail.
+    let dispatch_result = signer_dave.call(
+        &ctx,
+        "roflmarket.InstanceUpdate",
+        takeover(node_second, Some(node_bob)),
+    );
+    assert!(!dispatch_result.result.is_success(), "call should fail");
+    let (module, code) = dispatch_result.result.unwrap_failed();
+    assert_eq!(module, "roflmarket");
+    assert_eq!(code, 13); // Unexpected instance node.
+
+    // Updates without an expected node remain unconditional.
+    let dispatch_result = signer_dave.call(
+        &ctx,
+        "roflmarket.InstanceUpdate",
+        takeover(node_second, None),
+    );
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+
+    // Payment can still be claimed after the node changed mid-term.
+    mock.runtime_header.timestamp += 24 * 60 * 60; // One day.
+    let ctx = mock.create_ctx_for_runtime::<TestRuntime>(true);
+
+    let prev_balance = Accounts::get_balance(keys::alice::address(), Denomination::NATIVE).unwrap();
+    let claim = types::InstanceClaimPayment {
+        provider: keys::alice::address(),
+        instances: vec![0.into()],
+    };
+    let dispatch_result = signer_dave.call(&ctx, "roflmarket.InstanceClaimPayment", claim);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+
+    let new_balance = Accounts::get_balance(keys::alice::address(), Denomination::NATIVE).unwrap();
+    assert_eq!(new_balance - prev_balance, 333); // 1/30 * 10_000.
+    assert_eq!(
+        query_instance(&ctx).paid_from,
+        1741778021 + 24 * 60 * 60,
+        "one day should be claimed"
+    );
+}
+
+#[test]
 fn test_instance_change_admin() {
     let mut mock = mock::Mock::default();
     let ctx = mock.create_ctx_for_runtime::<TestRuntime>(true);
