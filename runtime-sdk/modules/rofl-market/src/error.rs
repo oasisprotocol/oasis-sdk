@@ -53,6 +53,10 @@ pub enum Error {
     #[sdk_error(code = 12)]
     InvalidInstanceState,
 
+    #[error("unexpected instance node")]
+    #[sdk_error(code = 13)]
+    UnexpectedInstanceNode,
+
     #[error("core: {0}")]
     #[sdk_error(transparent)]
     Core(#[from] modules::core::Error),

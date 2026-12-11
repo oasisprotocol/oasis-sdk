@@ -642,8 +642,18 @@ impl<Cfg: Config> Module<Cfg> {
             let mut instance =
                 state::get_instance(body.provider, update.id).ok_or(Error::InstanceNotFound)?;
 
+            // Ensure the instance is assigned to the expected node when requested.
+            if let Some(expected_node_id) = update.expected_node_id {
+                if instance.node_id != Some(expected_node_id) {
+                    return Err(Error::UnexpectedInstanceNode);
+                }
+            }
+
             // Update various metadata.
             if let Some(node_id) = update.node_id {
+                if !provider.nodes.contains(&node_id) {
+                    return Err(Error::InvalidArgument);
+                }
                 instance.node_id = Some(node_id);
                 changed = true;
             }

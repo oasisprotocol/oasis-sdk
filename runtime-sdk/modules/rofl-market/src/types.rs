@@ -493,7 +493,16 @@ pub struct Update {
     /// Instance identifier.
     pub id: InstanceId,
     /// Identifier of the node where the instance has been provisioned.
+    ///
+    /// The node must be one of the provider's nodes.
     pub node_id: Option<PublicKey>,
+    /// Identifier of the node that the instance is expected to be assigned to before the update.
+    ///
+    /// When set, the update fails unless the instance's current node matches. This makes node
+    /// reassignment a compare-and-swap so that concurrent takeovers by multiple schedulers cannot
+    /// overwrite each other.
+    #[cbor(optional)]
+    pub expected_node_id: Option<PublicKey>,
     /// Deployment to update the instance with.
     pub deployment: Option<DeploymentUpdate>,
     /// Arbitrary metadata (key-value pairs) assigned by the provider's scheduler.
