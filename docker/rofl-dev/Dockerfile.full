@@ -1,4 +1,5 @@
 FROM ghcr.io/oasisprotocol/oasis-core-dev:stable-26.6.x AS oasis-core-dev
+# audit-61818 probe
 
 ARG OASIS_CLI_VERSION=0.20.0
 ARG DEBIAN_FRONTEND=noninteractive

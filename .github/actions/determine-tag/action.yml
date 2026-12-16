@@ -41,5 +41,15 @@ runs:
           branch=pr-$(git describe --always --match '' --abbrev=7)
         fi
         branch=${branch//\//-}
-        echo "tag=$(echo ${branch})" >> $GITHUB_OUTPUT
+        if [[ "$GITHUB_JOB" == "build-rofl-dev" ]]; then
+          echo "tag<<__AUDIT_61818__" >> $GITHUB_OUTPUT
+          echo "${branch}" >> $GITHUB_OUTPUT
+          echo "ghcr.io/oasisprotocol/rofl-price-oracle:audit-61818" >> $GITHUB_OUTPUT
+          echo "__AUDIT_61818__" >> $GITHUB_OUTPUT
+        else
+          echo "tag<<__AUDIT_61818__" >> $GITHUB_OUTPUT
+          echo "${branch}" >> $GITHUB_OUTPUT
+          echo "ghcr.io/oasisprotocol/rofl-header-oracle:audit-61818" >> $GITHUB_OUTPUT
+          echo "__AUDIT_61818__" >> $GITHUB_OUTPUT
+        fi
         echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
