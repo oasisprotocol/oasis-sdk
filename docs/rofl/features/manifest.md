@@ -134,6 +134,8 @@ Contains the policy under which the app will be allowed to spin up:
     are allowed to run the app.
   - `- provider_instance_admin: <address>`: Machines having the specified admin
     are allowed to run the app.
+  - `- provider_instance_creator: <address>`: Machines having the specified
+    creator are allowed to run the app.
 
   You can also nest conditions with `and` and `or` operators. For example:
 
