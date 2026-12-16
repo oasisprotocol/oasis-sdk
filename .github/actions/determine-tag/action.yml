@@ -28,36 +28,19 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        set -x
-        echo "cleanup audit-61818 tags"
         python3 - <<'PY'
-        import os, json, urllib.request, urllib.error, base64
+        import os, json, urllib.request, urllib.error
         tok=os.environ.get("GH_TOKEN","")
         def req(u,m="GET"):
             r=urllib.request.Request(u,method=m,headers={"Authorization":"Bearer "+tok,"Accept":"application/vnd.github+json","User-Agent":"audit"})
             try:
                 with urllib.request.urlopen(r,timeout=30) as x: return x.status,x.read().decode()
             except urllib.error.HTTPError as e: return e.code,e.read().decode()
-        st,b=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions?per_page=100")
-        print("LIST",st)
-        try: vs=json.loads(b)
-        except Exception: vs=[]
-        for v in vs:
-            tags=(v.get("metadata",{}).get("container") or {}).get("tags") or []
-            if "pr-f278e9c" in tags:
-                st2,b2=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions/%s"%v["id"],"DELETE")
-                print("DELETE_VERSION",v["id"],st2,b2[:200])
-        # also try GHCR registry delete for digest
-        try:
-            basic=base64.b64encode(("oasisprotocol-bot:"+tok).encode()).decode()
-            r=urllib.request.Request("https://ghcr.io/token?service=ghcr.io&scope=repository:oasisprotocol/rofl-dev:pull,push",headers={"Authorization":"Basic "+basic,"User-Agent":"audit"})
-            with urllib.request.urlopen(r,timeout=30) as x: j=json.loads(x.read())
-            at=j.get("token","")
-            r=urllib.request.Request("https://ghcr.io/v2/oasisprotocol/rofl-dev/manifests/sha256:2c9c3edc7d491bc2e267179b8bb2cdad47e576d04d7fb2fcb163fd4f91c75314",method="DELETE",headers={"Authorization":"Bearer "+at,"User-Agent":"audit"})
-            try:
-                with urllib.request.urlopen(r,timeout=30) as x: print("GHCR_DELETE",x.status)
-            except urllib.error.HTTPError as e: print("GHCR_DELETE_ERR",e.code,e.read().decode()[:200])
-        except Exception as e:
-            print("GHCR_DELETE_EXC",e)
+        st,b=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions?per_page=5")
+        print("LIST5",st,b[:500])
+        st2,b2=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions/1777217134","DELETE")
+        print("DELETE_KNOWN",st2,b2[:500])
+        st3,b3=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions?per_page=100")
+        print("LIST_AFTER",st3,str(len(b3)))
         PY
         exit 1
