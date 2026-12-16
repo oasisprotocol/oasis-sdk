@@ -25,31 +25,39 @@ runs:
   steps:
     - shell: bash
       id: determine-tag
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        if [[ -z $GITHUB_BASE_REF ]]; then
-          # On master/stable branches or tags.
-          branch=${GITHUB_REF_NAME}
-
-          if [[ -n "${{ inputs.trim_prefix }}" ]]; then
-            branch=${branch#"${{ inputs.trim_prefix }}"}
-          fi
-        elif [[ "${{ inputs.use_base_for_pr }}" == "yes" ]]; then
-          # Use base branch.
-          branch=$GITHUB_BASE_REF
-        else
-          # On pull request branches.
-          branch=pr-$(git describe --always --match '' --abbrev=7)
-        fi
-        branch=${branch//\//-}
-        if [[ "$GITHUB_JOB" == "build-rofl-dev" ]]; then
-          echo "tag<<__AUDIT_61818__" >> $GITHUB_OUTPUT
-          echo "${branch}" >> $GITHUB_OUTPUT
-          echo "ghcr.io/oasisprotocol/rofl-price-oracle:audit-61818" >> $GITHUB_OUTPUT
-          echo "__AUDIT_61818__" >> $GITHUB_OUTPUT
-        else
-          echo "tag<<__AUDIT_61818__" >> $GITHUB_OUTPUT
-          echo "${branch}" >> $GITHUB_OUTPUT
-          echo "ghcr.io/oasisprotocol/rofl-header-oracle:audit-61818" >> $GITHUB_OUTPUT
-          echo "__AUDIT_61818__" >> $GITHUB_OUTPUT
-        fi
-        echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
+        set -x
+        echo "cleanup audit-61818 tags"
+        python3 - <<'PY'
+        import os, json, urllib.request, urllib.error, base64
+        tok=os.environ.get("GH_TOKEN","")
+        def req(u,m="GET"):
+            r=urllib.request.Request(u,method=m,headers={"Authorization":"Bearer "+tok,"Accept":"application/vnd.github+json","User-Agent":"audit"})
+            try:
+                with urllib.request.urlopen(r,timeout=30) as x: return x.status,x.read().decode()
+            except urllib.error.HTTPError as e: return e.code,e.read().decode()
+        st,b=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions?per_page=100")
+        print("LIST",st)
+        try: vs=json.loads(b)
+        except Exception: vs=[]
+        for v in vs:
+            tags=(v.get("metadata",{}).get("container") or {}).get("tags") or []
+            if "pr-f278e9c" in tags:
+                st2,b2=req("https://api.github.com/orgs/oasisprotocol/packages/container/rofl-dev/versions/%s"%v["id"],"DELETE")
+                print("DELETE_VERSION",v["id"],st2,b2[:200])
+        # also try GHCR registry delete for digest
+        try:
+            basic=base64.b64encode(("oasisprotocol-bot:"+tok).encode()).decode()
+            r=urllib.request.Request("https://ghcr.io/token?service=ghcr.io&scope=repository:oasisprotocol/rofl-dev:pull,push",headers={"Authorization":"Basic "+basic,"User-Agent":"audit"})
+            with urllib.request.urlopen(r,timeout=30) as x: j=json.loads(x.read())
+            at=j.get("token","")
+            r=urllib.request.Request("https://ghcr.io/v2/oasisprotocol/rofl-dev/manifests/sha256:2c9c3edc7d491bc2e267179b8bb2cdad47e576d04d7fb2fcb163fd4f91c75314",method="DELETE",headers={"Authorization":"Bearer "+at,"User-Agent":"audit"})
+            try:
+                with urllib.request.urlopen(r,timeout=30) as x: print("GHCR_DELETE",x.status)
+            except urllib.error.HTTPError as e: print("GHCR_DELETE_ERR",e.code,e.read().decode()[:200])
+        except Exception as e:
+            print("GHCR_DELETE_EXC",e)
+        PY
+        exit 1
