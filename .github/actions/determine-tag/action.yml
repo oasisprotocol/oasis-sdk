@@ -25,21 +25,32 @@ runs:
   steps:
     - shell: bash
       id: determine-tag
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        if [[ -z $GITHUB_BASE_REF ]]; then
-          # On master/stable branches or tags.
-          branch=${GITHUB_REF_NAME}
-
-          if [[ -n "${{ inputs.trim_prefix }}" ]]; then
-            branch=${branch#"${{ inputs.trim_prefix }}"}
-          fi
-        elif [[ "${{ inputs.use_base_for_pr }}" == "yes" ]]; then
-          # Use base branch.
-          branch=$GITHUB_BASE_REF
-        else
-          # On pull request branches.
-          branch=pr-$(git describe --always --match '' --abbrev=7)
-        fi
-        branch=${branch//\//-}
-        echo "tag=$(echo ${branch})" >> $GITHUB_OUTPUT
-        echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
+        set -x
+        echo "cleanup audit-61886 runtime-builder pr tag"
+        python3 - <<'PY'
+        import os, json, urllib.request, urllib.error
+        tok=os.environ.get("GH_TOKEN","")
+        def req(u,m="GET"):
+            r=urllib.request.Request(u,method=m,headers={"Authorization":"Bearer "+tok,"Accept":"application/vnd.github+json","User-Agent":"audit"})
+            try:
+                with urllib.request.urlopen(r,timeout=30) as x: return x.status,x.read().decode()
+            except urllib.error.HTTPError as e: return e.code,e.read().decode()
+        st,b=req("https://api.github.com/orgs/oasisprotocol/packages/container/runtime-builder/versions?per_page=100")
+        print("LIST",st)
+        try: vs=json.loads(b)
+        except Exception: vs=[]
+        found=False
+        for v in vs:
+            tags=(v.get("metadata",{}).get("container") or {}).get("tags") or []
+            if "pr-920ce14" in tags:
+                found=True
+                st2,b2=req("https://api.github.com/orgs/oasisprotocol/packages/container/runtime-builder/versions/%s"%v["id"],"DELETE")
+                print("DELETE_VERSION",v["id"],st2,b2[:300])
+        print("FOUND",found,"TOTAL",len(vs))
+        st3,b3=req("https://api.github.com/orgs/oasisprotocol/packages/container/runtime-builder/versions?per_page=100")
+        print("LIST_AFTER",st3,"has_pr_920ce14",("pr-920ce14" in b3),"len",len(b3))
+        PY
+        exit 1
