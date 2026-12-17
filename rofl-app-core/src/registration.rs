@@ -195,7 +195,7 @@ where
         };
 
         let tx = self.state.app.new_transaction("rofl.Register", register);
-        let result = self
+        let (result, _) = self
             .env
             .client()
             .multi_sign_and_submit_tx_opts(
@@ -207,8 +207,8 @@ where
                     ..Default::default()
                 },
             )
-            .await?
-            .ok()?;
+            .await?;
+        let result = result.ok()?;
 
         slog::info!(self.logger, "refreshed registration"; "result" => ?result);
 
