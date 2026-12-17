@@ -208,6 +208,7 @@ where
                 },
             )
             .await?
+            .0
             .ok()?;
 
         slog::info!(self.logger, "refreshed registration"; "result" => ?result);

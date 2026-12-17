@@ -175,7 +175,8 @@ For example:
 
   ```json
   {
-    "data": "a1626f6b40"
+    "data": "a1626f6b40",
+    "tx_hash": "2055b9a9bdfbf9a3e091e08a6356ed38fc7be0dee1177b91b0d38794cf9f013e"
   }
   ```
 
@@ -185,13 +186,20 @@ For example:
 
   ```json
   {
-    "data": "a1646661696ca364636f646508666d6f64756c656365766d676d6573736167657272657665727465643a20614a416f4c773d3d"
+    "data": "a1646661696ca364636f646508666d6f64756c656365766d676d6573736167657272657665727465643a20614a416f4c773d3d",
+    "tx_hash": "936283c289b5032e26f86cd8eea78ff549bd25551d0702d6fe1b7019da0a6cd6"
   }
   ```
 
   deserialized as
   `{"fail": {"code": 8, "module": "evm", "message": "reverted: aJAoLw=="}}`.
 
+`tx_hash` is the hash of the submitted Oasis transaction, which you can look up
+in the [Oasis Explorer] or [Oasis Nexus]. It is not an Ethereum transaction
+hash, so methods such as `eth_getTransactionReceipt` do not find it.
+
+[Oasis Explorer]: https://explorer.oasis.io
+[Oasis Nexus]: https://nexus.oasis.io/v1/spec/v1.html
 [call result]: https://api.docs.oasis.io/rust/oasis_runtime_sdk/types/transaction/enum.CallResult.html
 
 Up to 10 transactions are in flight at a time, without waiting for earlier ones

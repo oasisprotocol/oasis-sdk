@@ -4,7 +4,7 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_with::serde_as;
 
-use oasis_runtime_sdk::types::transaction;
+use oasis_runtime_sdk::{core::common::crypto::hash::Hash, types::transaction};
 use oasis_runtime_sdk_evm as evm;
 use rofl_app_core::client::SubmitTxOpts;
 
@@ -193,6 +193,9 @@ pub struct SignAndSubmitResponse {
     /// Raw response data.
     #[serde_as(as = "serde_with::hex::Hex")]
     pub data: Vec<u8>,
+    /// Hash of the submitted transaction.
+    #[serde_as(as = "serde_with::hex::Hex")]
+    pub tx_hash: Hash,
 }
 
 /// Sign and submit a transaction to the registration paratime. The signer of the transaction
@@ -290,7 +293,7 @@ pub async fn sign_and_submit(
     tx.set_fee_proxy("rofl", state.env.app_id().as_ref());
 
     // Sign and submit transaction.
-    let result = state
+    let (result, tx_hash) = state
         .env
         .sign_and_submit_tx(signer, tx, opts)
         .await
@@ -299,6 +302,7 @@ pub async fn sign_and_submit(
     // Encode the response.
     let response = SignAndSubmitResponse {
         data: cbor::to_vec(result),
+        tx_hash,
     };
 
     Ok(Json(response))
@@ -307,6 +311,19 @@ pub async fn sign_and_submit(
 #[cfg(test)]
 mod tests {
     use super::{evm, *};
+
+    #[test]
+    fn sign_and_submit_response_json() {
+        let tx_hash = "2055b9a9bdfbf9a3e091e08a6356ed38fc7be0dee1177b91b0d38794cf9f013e";
+        let response = SignAndSubmitResponse {
+            data: vec![0x2a],
+            tx_hash: tx_hash.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            serde_json::json!({ "data": "2a", "tx_hash": tx_hash })
+        );
+    }
 
     #[test]
     fn parse_u256_string_supports_decimal_and_hex() {

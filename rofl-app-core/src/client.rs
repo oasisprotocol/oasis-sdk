@@ -165,19 +165,22 @@ where
         signers: &[Arc<dyn Signer>],
         tx: transaction::Transaction,
     ) -> Result<transaction::CallResult> {
-        self.multi_sign_and_submit_tx_opts(signers, tx, SubmitTxOpts::default())
-            .await
+        let (result, _) = self
+            .multi_sign_and_submit_tx_opts(signers, tx, SubmitTxOpts::default())
+            .await?;
+        Ok(result)
     }
 
     /// Sign a given transaction, submit it and wait for block inclusion.
     ///
-    /// This method supports multiple transaction signers.
+    /// This method supports multiple transaction signers. Returns the call result and the
+    /// transaction hash.
     pub async fn multi_sign_and_submit_tx_opts(
         &self,
         signers: &[Arc<dyn Signer>],
         tx: transaction::Transaction,
         opts: SubmitTxOpts,
-    ) -> Result<transaction::CallResult> {
+    ) -> Result<(transaction::CallResult, Hash)> {
         self.submission_mgr
             .multi_sign_and_submit_tx(signers, tx, opts)
             .await
@@ -474,7 +477,7 @@ enum Cmd {
         Vec<Arc<dyn Signer>>,
         transaction::Transaction,
         SubmitTxOpts,
-        oneshot::Sender<Result<transaction::CallResult>>,
+        oneshot::Sender<Result<(transaction::CallResult, Hash)>>,
     ),
 }
 
@@ -716,7 +719,7 @@ where
         signers: &[Arc<dyn Signer>],
         tx: transaction::Transaction,
         opts: SubmitTxOpts,
-    ) -> Result<transaction::CallResult> {
+    ) -> Result<(transaction::CallResult, Hash)> {
         let (ch, rx) = oneshot::channel();
         self.cmdq_tx
             .send(Cmd::SubmitTx(signers.to_vec(), tx, opts, ch))
@@ -802,7 +805,7 @@ where
         source: NonceSource,
         notify_tx: &mpsc::Sender<Notify>,
         outcome: &mut Outcome,
-    ) -> Result<transaction::CallResult> {
+    ) -> Result<(transaction::CallResult, Hash)> {
         if signers.is_empty() {
             return Err(anyhow!("no signers specified"));
         }
@@ -1006,7 +1009,7 @@ where
         // Decrypt result if it is encrypted.
         let result: transaction::CallResult =
             cbor::from_slice(&result.output).map_err(|_| anyhow!("malformed result"))?;
-        match result {
+        let result = match result {
             transaction::CallResult::Unknown(raw) => {
                 let meta = meta.ok_or(anyhow!("unknown result but calldata was not encrypted"))?;
                 let envelope: callformat::ResultEnvelopeX25519DeoxysII =
@@ -1020,10 +1023,11 @@ where
                 )
                 .map_err(|_| anyhow!("malformed encrypted result"))?;
 
-                cbor::from_slice(&data).map_err(|_| anyhow!("malformed encrypted result"))
+                cbor::from_slice(&data).map_err(|_| anyhow!("malformed encrypted result"))?
             }
-            _ => Ok(result),
-        }
+            _ => result,
+        };
+        Ok((result, tx_hash))
     }
 }
 

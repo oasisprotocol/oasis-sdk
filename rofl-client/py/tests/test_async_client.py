@@ -273,7 +273,8 @@ class TestAsyncRoflClient(unittest.IsolatedAsyncioTestCase):
         # Setup mock
         mock_response = MagicMock()
         mock_response.json.return_value = {
-            "data": "a1646661696ca364636f646508666d6f64756c656365766d676d6573736167657272657665727465643a20614a416f4c773d3d"
+            "data": "a1646661696ca364636f646508666d6f64756c656365766d676d6573736167657272657665727465643a20614a416f4c773d3d",
+            "tx_hash": "2055b9a9bdfbf9a3e091e08a6356ed38fc7be0dee1177b91b0d38794cf9f013e",
         }
         mock_response.raise_for_status = MagicMock()
 
@@ -323,6 +324,34 @@ class TestAsyncRoflClient(unittest.IsolatedAsyncioTestCase):
             },
             timeout=60.0,
         )
+
+    @patch("oasis_rofl_client.async_rofl_client.httpx.AsyncClient")
+    async def test_sign_submit_meta(self, mock_client_class):
+        """sign_submit_meta should return the whole appd response."""
+        mock_response = MagicMock()
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_response
+        mock_client_class.return_value.__aenter__.return_value = mock_client
+
+        client = AsyncRoflClient()
+        tx: TxParams = {
+            "to": "0x0987654321098765432109876543210987654321",
+            "data": "0x",
+            "gas": 21000,
+            "value": 0,
+        }
+
+        mock_response.json.return_value = {
+            "data": "a1626f6b40",
+            "tx_hash": "2055b9",
+        }
+        response = await client.sign_submit_meta(tx)
+        self.assertEqual(response, {"data": {"ok": b""}, "tx_hash": "2055b9"})
+
+        # Older appd versions do not return the transaction hash.
+        mock_response.json.return_value = {"data": "a1626f6b40"}
+        response = await client.sign_submit_meta(tx)
+        self.assertEqual(response, {"data": {"ok": b""}})
 
     @patch("oasis_rofl_client.async_rofl_client.httpx.AsyncClient")
     async def test_sign_submit_default_encrypt_true(self, mock_client_class):
