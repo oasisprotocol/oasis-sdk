@@ -1,4 +1,6 @@
-use oasis_runtime_sdk::{crypto::signature::Signer, modules, types::transaction};
+use oasis_runtime_sdk::{
+    core::common::crypto::hash::Hash, crypto::signature::Signer, modules, types::transaction,
+};
 use rofl_app_core::{client::SubmitTxOpts, prelude::*};
 
 use crate::services::{kms::KmsService, metadata::MetadataService};
@@ -30,12 +32,14 @@ pub trait Env: Send + Sync {
     fn signer(&self) -> Arc<dyn Signer>;
 
     /// Sign a given transaction, submit it and wait for block inclusion.
+    ///
+    /// Returns the call result and the transaction hash.
     async fn sign_and_submit_tx(
         &self,
         signer: Arc<dyn Signer>,
         tx: transaction::Transaction,
         opts: SubmitTxOpts,
-    ) -> Result<transaction::CallResult>;
+    ) -> Result<(transaction::CallResult, Hash)>;
 
     /// Securely query the on-chain paratime state.
     async fn query(&self, method: &str, args: Vec<u8>) -> Result<Vec<u8>>;
@@ -70,7 +74,7 @@ impl<A: App> Env for EnvImpl<A> {
         signer: Arc<dyn Signer>,
         tx: transaction::Transaction,
         opts: SubmitTxOpts,
-    ) -> Result<transaction::CallResult> {
+    ) -> Result<(transaction::CallResult, Hash)> {
         self.env
             .client()
             .multi_sign_and_submit_tx_opts(&[signer], tx, opts)

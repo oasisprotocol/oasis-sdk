@@ -103,6 +103,12 @@ Note: Transaction nonce and gas price are ignored.
 - **Raises:** `httpx.HTTPStatusError` if the request fails
 - **Raises:** `cbor2.CBORDecodeValueError` If the response data is invalid
 
+##### `sign_submit_meta(tx: TxParams, encrypt: bool = True) -> dict[str, Any]`
+
+Same as `sign_submit`, but returns the whole appd response with deserialized
+`data`, e.g. `{"data": {"ok": b""}, "tx_hash": "2055b9..."}`. `tx_hash` is the
+Oasis transaction hash. Older appd versions do not return it.
+
 ##### `get_metadata() -> dict[str, str]`
 
 Get all user-set metadata key-value pairs.
