@@ -201,7 +201,7 @@ jobs:
       - name: Set up Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "client-sdk/ts-web/package-lock.json"
 
@@ -255,7 +255,7 @@ jobs:
       - name: Set up Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "client-sdk/ts-web/package-lock.json"
 
@@ -330,7 +330,7 @@ jobs:
       - name: Set up Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "client-sdk/ts-web/package-lock.json"
 
@@ -380,7 +380,7 @@ jobs:
       - name: Set up Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "client-sdk/ts-web/package-lock.json"
 
@@ -508,7 +508,7 @@ jobs:
       - name: Set up Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "client-sdk/ts-web/package-lock.json"
 
@@ -530,7 +530,7 @@ jobs:
       - name: Set up Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "client-sdk/ts-web/package-lock.json"
 
@@ -552,7 +552,7 @@ jobs:
       - name: Setup Node.js LTS
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: "rofl-client/ts/package-lock.json"
 
