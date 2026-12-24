@@ -240,6 +240,8 @@ type Instance struct {
 	Resources Resources `json:"resources"`
 	// Deployment is the current deployment running on this instance.
 	Deployment *Deployment `json:"deployment,omitempty"`
+	// DeploymentGeneration is the generation of the deployment and queued commands.
+	DeploymentGeneration uint64 `json:"deployment_generation"`
 	// CreatedAt is the timestamp when the instance was created at.
 	CreatedAt uint64 `json:"created_at"`
 	// UpdatedAt is the timestamp when the instance was last updated at.
@@ -388,6 +390,9 @@ type InstanceAcceptAdmin struct {
 	Provider types.Address `json:"provider"`
 	// ID is the target instance identifier.
 	ID InstanceID `json:"id"`
+	// ExpectedDeploymentGeneration preserves the deployment and queued commands if the generation
+	// matches, otherwise the change is rejected. Omitting the generation clears both on acceptance.
+	ExpectedDeploymentGeneration *uint64 `json:"expected_deployment_generation,omitempty"`
 }
 
 // InstanceTopUp is the body of roflmarket.InstanceTopUp method.

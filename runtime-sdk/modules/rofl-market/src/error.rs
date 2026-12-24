@@ -53,6 +53,10 @@ pub enum Error {
     #[sdk_error(code = 12)]
     InvalidInstanceState,
 
+    #[error("deployment generation mismatch")]
+    #[sdk_error(code = 13)]
+    DeploymentGenerationMismatch,
+
     #[error("core: {0}")]
     #[sdk_error(transparent)]
     Core(#[from] modules::core::Error),

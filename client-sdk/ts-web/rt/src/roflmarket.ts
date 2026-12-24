@@ -20,6 +20,7 @@ export const ERR_TOO_MANY_QUEUED_COMMANDS_CODE = 9;
 export const ERR_PAYMENT_FAILED_CODE = 10;
 export const ERR_BAD_RESOURCE_DESCRIPTOR_CODE = 11;
 export const ERR_INVALID_INSTANCE_STATE_CODE = 12;
+export const ERR_DEPLOYMENT_GENERATION_MISMATCH_CODE = 13;
 
 // Callable methods.
 export const METHOD_PROVIDER_CREATE = 'roflmarket.ProviderCreate';

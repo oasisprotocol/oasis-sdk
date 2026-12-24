@@ -439,6 +439,7 @@ fn test_instance_management() {
     assert_eq!(instances[0].node_id, None);
     assert!(instances[0].metadata.is_empty());
     assert_eq!(instances[0].deployment, create.deployment);
+    assert_eq!(instances[0].deployment_generation, 1);
     assert_eq!(instances[0].created_at, 1741778021);
     assert_eq!(instances[0].updated_at, 1741778021);
     assert_eq!(instances[0].paid_from, 1741778021);
@@ -577,6 +578,7 @@ fn test_instance_management() {
         .unwrap();
     assert_eq!(instance.metadata.get("foo"), Some(&"bar".to_string()));
     assert_eq!(instance.deployment, None);
+    assert_eq!(instance.deployment_generation, 2);
 
     // Top-up instance.
     let topup = types::InstanceTopUp {
@@ -701,6 +703,7 @@ fn test_instance_management() {
         )
         .unwrap();
     assert_eq!(instance.cmd_count, 3);
+    assert_eq!(instance.deployment_generation, 3);
 
     // Query instance commands.
     let cmds: Vec<types::QueuedCommand> = signer_alice
@@ -755,6 +758,7 @@ fn test_instance_management() {
         )
         .unwrap();
     assert_eq!(instance.cmd_count, 2);
+    assert_eq!(instance.deployment_generation, 4);
 
     // Query instance commands.
     let cmds: Vec<types::QueuedCommand> = signer_alice
@@ -772,6 +776,28 @@ fn test_instance_management() {
     assert_eq!(&cmds[0].cmd, b"and then one more.");
     assert_eq!(cmds[1].id, 2.into());
     assert_eq!(&cmds[1].cmd, b"and the last one.");
+
+    // An empty batch, an already completed command and metadata updates don't change the generation.
+    let mut empty = exec;
+    empty.cmds.clear();
+    let dispatch_result = signer_charlie.call(&ctx, "roflmarket.InstanceExecuteCmds", empty);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+    let mut update = complete;
+    update.updates[0].metadata = Some(BTreeMap::new());
+    let dispatch_result = signer_dave.call(&ctx, "roflmarket.InstanceUpdate", update.clone());
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+    let instance = state::get_instance(keys::alice::address(), 0.into()).unwrap();
+    assert_eq!(instance.deployment_generation, 4);
+
+    // Setting a deployment and completing a command together advances the generation once.
+    update.updates[0].deployment = Some(types::DeploymentUpdate::Set(Default::default()));
+    update.updates[0].last_completed_cmd = Some(1.into());
+    let dispatch_result = signer_dave.call(&ctx, "roflmarket.InstanceUpdate", update);
+    assert!(dispatch_result.result.is_success(), "call should succeed");
+    let instance = state::get_instance(keys::alice::address(), 0.into()).unwrap();
+    assert!(instance.deployment.is_some());
+    assert_eq!(instance.cmd_count, 1);
+    assert_eq!(instance.deployment_generation, 5);
 
     // Cancel instance. Since it happened outside the acceptance window, the provider may claim the
     // entire amount.
@@ -1005,6 +1031,7 @@ fn test_instance_change_admin() {
     let accept_admin = types::InstanceAcceptAdmin {
         provider: keys::alice::address(),
         id: 0.into(),
+        expected_deployment_generation: None,
     };
     let query_instance = |signer: &mock::Signer| -> types::Instance {
         signer
@@ -1049,6 +1076,7 @@ fn test_instance_change_admin() {
         "admin should not be changed before the new admin accepts"
     );
     assert_eq!(instance.pending_admin, Some(keys::erin::address()));
+    assert_eq!(instance.deployment_generation, 2);
     assert!(
         instance.deployment.is_some(),
         "deployment should not be cleared before the new admin accepts"
@@ -1095,6 +1123,7 @@ fn test_instance_change_admin() {
         instance.cmd_count, 0,
         "queued commands should be cleared on transfer"
     );
+    assert_eq!(instance.deployment_generation, 3);
     let cmds: Vec<types::QueuedCommand> = signer_alice
         .query(
             &ctx,
@@ -1179,6 +1208,70 @@ fn test_instance_change_admin() {
 }
 
 #[test]
+fn test_instance_accept_admin_with_generation() {
+    let mut mock = mock::Mock::default();
+    let ctx = mock.create_ctx_for_runtime::<TestRuntime>(true);
+    TestRuntime::migrate(&ctx);
+
+    // An existing deployment can have generation zero.
+    let provider = keys::alice::address();
+    let id = 0.into();
+    state::set_instance(types::Instance {
+        provider,
+        id,
+        status: types::InstanceStatus::Accepted,
+        admin: keys::charlie::address(),
+        pending_admin: Some(keys::erin::address()),
+        deployment: Some(types::Deployment::default()),
+        ..Default::default()
+    });
+    let mut accept = types::InstanceAcceptAdmin {
+        provider,
+        id,
+        expected_deployment_generation: Some(0),
+    };
+
+    // The current admin queues a command after the pending admin reviewed the deployment.
+    let mut signer_charlie = mock::Signer::new(0, keys::charlie::sigspec());
+    let exec = types::InstanceExecuteCmds {
+        provider,
+        id,
+        cmds: vec![b"restart".to_vec()],
+    };
+    let result = signer_charlie.call(&ctx, "roflmarket.InstanceExecuteCmds", exec);
+    assert!(result.result.is_success());
+    let instance = state::get_instance(provider, id).unwrap();
+    assert_eq!(instance.deployment_generation, 1);
+
+    // A stale generation must not transfer the instance or clear any state.
+    let mut signer_erin = mock::Signer::new(0, keys::erin::sigspec());
+    let result = signer_erin.call(&ctx, "roflmarket.InstanceAcceptAdmin", accept.clone());
+    let (module, code) = result.result.unwrap_failed();
+    assert_eq!(module, "roflmarket");
+    assert_eq!(code, 13); // Deployment generation mismatch.
+    assert_eq!(state::get_instance(provider, id).unwrap(), instance);
+
+    // Accepting the current generation preserves the deployment and the actual queue.
+    accept.expected_deployment_generation = Some(instance.deployment_generation);
+    let result = signer_erin.call(&ctx, "roflmarket.InstanceAcceptAdmin", accept);
+    assert!(result.result.is_success());
+    let updated = state::get_instance(provider, id).unwrap();
+    assert_eq!(updated.admin, keys::erin::address());
+    assert_eq!(updated.pending_admin, None);
+    assert_eq!(updated.deployment, instance.deployment);
+    assert_eq!(
+        updated.deployment_generation,
+        instance.deployment_generation
+    );
+    assert_eq!(updated.cmd_next_id, instance.cmd_next_id);
+    assert_eq!(updated.cmd_count, 1);
+    let cmds = state::get_instance_commands(provider, id, u64::MAX.into());
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].id, 0.into());
+    assert_eq!(&cmds[0].cmd, b"restart");
+}
+
+#[test]
 fn test_instance_change_admin_contract() {
     let mut mock = mock::Mock::default();
     let ctx = mock.create_ctx_for_runtime::<TestRuntime>(true);
@@ -1243,6 +1336,7 @@ fn test_instance_change_admin_contract() {
                 body: cbor::to_value(types::InstanceAcceptAdmin {
                     provider: keys::alice::address(),
                     id: 0.into(),
+                    expected_deployment_generation: Some(0),
                 }),
                 max_depth: 8,
                 max_gas: 1_000_000,
@@ -1354,6 +1448,7 @@ fn test_instance_create_with_admin() {
         types::InstanceAcceptAdmin {
             provider: keys::alice::address(),
             id: 0.into(),
+            expected_deployment_generation: None,
         },
     );
     assert!(dispatch_result.result.is_success(), "call should succeed");

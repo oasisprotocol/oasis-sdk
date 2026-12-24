@@ -371,6 +371,7 @@ impl<Cfg: Config> Module<Cfg> {
             admin: caller_address,
             pending_admin: body.admin.filter(|admin| *admin != caller_address),
             resources: offer.resources,
+            deployment_generation: u64::from(body.deployment.is_some()),
             deployment: body.deployment,
             created_at: ctx.now(),
             updated_at: ctx.now(),
@@ -453,19 +454,24 @@ impl<Cfg: Config> Module<Cfg> {
             state::get_instance(body.provider, body.id).ok_or(Error::InstanceNotFound)?;
         let new_admin = Self::ensure_caller_is_pending_instance_admin(&instance)?;
 
+        if let Some(expected) = body.expected_deployment_generation {
+            if instance.deployment_generation != expected {
+                return Err(Error::DeploymentGenerationMismatch);
+            }
+        } else if instance.deployment.is_some() || instance.cmd_count > 0 {
+            // The new admin did not authorize inheriting the deployment or queued commands.
+            instance.bump_deployment_generation()?;
+            instance.deployment = None;
+            instance.cmd_count = 0;
+            for cmd in state::get_instance_commands(body.provider, body.id, u64::MAX.into()) {
+                state::remove_instance_command(body.provider, body.id, cmd.id);
+            }
+        }
+
         instance.admin = new_admin;
         instance.pending_admin = None;
-        // Clear deployment and any queued commands to ensure that the new admin deploys an
-        // authorized configuration.
-        instance.deployment = None;
-        instance.cmd_count = 0;
         instance.updated_at = ctx.now();
         state::set_instance(instance);
-
-        // Remove any queued instance commands (see above comment).
-        for cmd in state::get_instance_commands(body.provider, body.id, u64::MAX.into()) {
-            state::remove_instance_command(body.provider, body.id, cmd.id);
-        }
 
         CurrentState::with(|state| {
             state.emit_event(Event::InstanceUpdated {
@@ -647,27 +653,31 @@ impl<Cfg: Config> Module<Cfg> {
                 instance.node_id = Some(node_id);
                 changed = true;
             }
-            if let Some(deployment) = update.deployment {
-                instance.deployment = deployment.into();
-                changed = true;
-            }
             if let Some(metadata) = update.metadata {
                 instance.metadata = metadata;
                 changed = true;
             }
 
-            // Complete commands.
-            if let Some(last_completed_cmd) = update.last_completed_cmd {
-                let cmds =
-                    state::get_instance_commands(body.provider, update.id, last_completed_cmd);
-                instance.cmd_count = instance
-                    .cmd_count
-                    .saturating_sub(cmds.len().try_into().map_err(|_| Error::InvalidArgument)?);
-
-                for qc in cmds {
-                    state::remove_instance_command(body.provider, update.id, qc.id);
-                    changed = true;
+            // A single update can both change the deployment and complete commands.
+            let completed = update
+                .last_completed_cmd
+                .map(|last| state::get_instance_commands(body.provider, update.id, last))
+                .unwrap_or_default();
+            if update.deployment.is_some() || !completed.is_empty() {
+                instance.bump_deployment_generation()?;
+                if let Some(deployment) = update.deployment {
+                    instance.deployment = deployment.into();
                 }
+                instance.cmd_count = instance.cmd_count.saturating_sub(
+                    completed
+                        .len()
+                        .try_into()
+                        .map_err(|_| Error::InvalidArgument)?,
+                );
+                for qc in completed {
+                    state::remove_instance_command(body.provider, update.id, qc.id);
+                }
+                changed = true;
             }
 
             if !changed {
@@ -885,6 +895,9 @@ impl<Cfg: Config> Module<Cfg> {
             .ok_or(Error::InvalidArgument)?;
         if new_cmd_count >= Cfg::MAX_QUEUED_INSTANCE_COMMANDS {
             return Err(Error::TooManyQueuedCommands);
+        }
+        if cmd_count > 0 {
+            instance.bump_deployment_generation()?;
         }
 
         for cmd in body.cmds {
