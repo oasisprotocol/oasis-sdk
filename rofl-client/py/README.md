@@ -99,7 +99,9 @@ Note: Transaction nonce and gas price are ignored.
 - **Parameters:**
     - `tx`: Transaction parameters
     - `encrypt`: End-to-end encrypt the transaction before submitting (default: True)
-- **Returns:** Deserialized response data object
+- **Returns:** Response object with deserialized `data`, e.g.
+  `{"data": {"ok": b""}, "tx_hash": "2055b9..."}`. `tx_hash` is the Oasis
+  transaction hash. Older appd versions do not return it.
 - **Raises:** `httpx.HTTPStatusError` if the request fails
 - **Raises:** `cbor2.CBORDecodeValueError` If the response data is invalid
 

@@ -130,20 +130,21 @@ class RoflClient:
 
         :param tx: Transaction parameters
         :param encrypt: End-to-end encrypt the transaction before submitting (default: True)
-        :returns: Deserialized response data object.
+        :returns: Response object with deserialized ``data``, e.g. ``{"data": {"ok": b""}, "tx_hash": "2055b9..."}``. Older appd versions do not return ``tx_hash``.
         :raises httpx.HTTPStatusError: If the request fails
         :raises cbor2.CBORDecodeValueError: If the response data is invalid
         """
         payload = get_tx_payload(tx, encrypt)
 
-        response: dict[str, str] = (
+        response: dict[str, Any] = (
             self._appd_request("POST", ENDPOINT_TX_SIGN_SUBMIT, payload)
         ).json()
         result = {}
         # Decode CBOR-encoded data field to python object.
         if response.get("data"):
             result = cbor2.loads(bytes.fromhex(response["data"]))
-        return result
+        response["data"] = result
+        return response
 
     def get_metadata(self) -> dict[str, str]:
         """Get all user-set metadata key-value pairs.
