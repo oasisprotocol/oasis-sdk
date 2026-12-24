@@ -1016,6 +1016,8 @@ export interface RoflmarketInstance {
     metadata: {[key: string]: string};
     resources: RoflmarketResources;
     deployment?: RoflmarketDeployment;
+    /** Generation of the deployment and queued commands. Defaults to zero when omitted. */
+    deployment_generation?: oasis.types.longnum;
     created_at: oasis.types.longnum;
     updated_at: oasis.types.longnum;
     paid_from: oasis.types.longnum;
@@ -1089,6 +1091,11 @@ export interface RoflmarketInstanceChangeAdmin {
 export interface RoflmarketInstanceAcceptAdmin {
     provider: Uint8Array;
     id: MachineID;
+    /**
+     * Preserve the deployment and queued commands if the generation matches, otherwise reject the
+     * change. Omitting the generation clears both on acceptance.
+     */
+    expected_deployment_generation?: oasis.types.longnum;
 }
 
 export interface RoflmarketInstanceTopUp {

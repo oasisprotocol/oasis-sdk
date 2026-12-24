@@ -295,6 +295,9 @@ pub struct Instance {
     pub resources: Resources,
     /// Current deployment running on this instance.
     pub deployment: Option<Deployment>,
+    /// Generation of the deployment and queued commands. Defaults to zero for existing instances.
+    #[cbor(optional)]
+    pub deployment_generation: u64,
     /// Timestamp when the instance was created at.
     pub created_at: u64,
     /// Timestamp when the instance was last updated at.
@@ -318,6 +321,16 @@ pub struct Instance {
     pub cmd_next_id: CommandId,
     /// Number of queued commands.
     pub cmd_count: u64,
+}
+
+impl Instance {
+    pub(super) fn bump_deployment_generation(&mut self) -> Result<(), Error> {
+        self.deployment_generation = self
+            .deployment_generation
+            .checked_add(1)
+            .ok_or(Error::InvalidInstanceState)?;
+        Ok(())
+    }
 }
 
 /// Instance status.
@@ -450,6 +463,10 @@ pub struct InstanceAcceptAdmin {
     pub provider: Address,
     /// Target instance identifier.
     pub id: InstanceId,
+    /// Preserve the deployment and queued commands if this generation matches, otherwise reject
+    /// the change. Omitting the generation clears both on acceptance.
+    #[cbor(optional)]
+    pub expected_deployment_generation: Option<u64>,
 }
 
 /// A request to top-up an instance.

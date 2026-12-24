@@ -28,6 +28,22 @@ The ROFL marketplace consists of three entities:
     findSidebarItem('/build/rofl/workflow/deploy')
 } />
 
+### Transferring a Machine
+
+The current administrator proposes a new administrator with
+`roflmarket.InstanceChangeAdmin` and remains in control until the proposed
+administrator calls `roflmarket.InstanceAcceptAdmin`. By default, acceptance
+clears the deployment and all queued commands.
+
+To keep both, query `roflmarket.Instance` and `roflmarket.InstanceCommands` at
+**the same round**. Review the deployment, its metadata and the queued commands.
+Pass the instance's `deployment_generation` as `expected_deployment_generation`
+when accepting. If the instance omits the generation, pass `0` explicitly.
+
+Deployment updates, queuing commands and completing commands advance the
+generation. If the generation no longer matches, acceptance fails without
+changing the instance. Review the updated deployment and queue before retrying.
+
 ## Instructions for Node Providers
 
 <DocCard item={
